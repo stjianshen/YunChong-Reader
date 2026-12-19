@@ -1,0 +1,301 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/reader_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/reader_paper_bg">
+
+    <!-- 整屏自绘：背景铺满 + 正文 + 章节标题，全部由这个视图绘制 -->
+    <com.yunchong.reader.ui.reader.PageSurfaceView
+        android:id="@+id/content"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- 载入中 / 无法分页等提示（顶部不再显示页码） -->
+    <TextView
+        android:id="@+id/hint_label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:textColor="@color/reader_paper_secondary"
+        android:textSize="13sp"
+        android:visibility="gone" />
+
+    <!-- 亮度/字号调节时的环形指示器 -->
+    <com.yunchong.reader.ui.reader.ReaderHudView
+        android:id="@+id/hud"
+        android:layout_width="176dp"
+        android:layout_height="176dp"
+        android:layout_gravity="center"
+        android:visibility="gone" />
+
+    <!-- 阅读进度：底部一条细轨道 + 已读部分 -->
+    <View
+        android:id="@+id/progress_track"
+        android:layout_width="match_parent"
+        android:layout_height="3dp"
+        android:layout_gravity="bottom"
+        android:background="#1F000000" />
+
+    <View
+        android:id="@+id/reading_progress_line"
+        android:layout_width="0dp"
+        android:layout_height="3dp"
+        android:layout_gravity="bottom|start"
+        android:background="@color/brand_primary"
+        android:alpha="0.9" />
+
+    <!-- 顶部状态行：时间 / 电量（利用挖孔两侧的空间）。页码已移除。 -->
+    <TextView
+        android:id="@+id/hud_time"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_marginStart="34dp"
+        android:layout_marginTop="8dp"
+        android:text="00:00"
+        android:textColor="#997A7A7A"
+        android:textSize="11sp" />
+
+    <TextView
+        android:id="@+id/hud_battery"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginEnd="34dp"
+        android:layout_marginTop="8dp"
+        android:text="100%"
+        android:textColor="#997A7A7A"
+        android:textSize="11sp" />
+
+    <!-- 右上角：详情 / 文本工具（低频，做成可点的胶囊） -->
+    <LinearLayout
+        android:id="@+id/top_right_bar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="26dp"
+        android:layout_marginEnd="10dp"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/btn_details"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_settings_button"
+            android:gravity="center"
+            android:minHeight="40dp"
+            android:minWidth="64dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:text="详情"
+            android:textColor="@color/brand_primary"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/btn_tools"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_settings_button"
+            android:gravity="center"
+            android:minHeight="40dp"
+            android:minWidth="64dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:text="文本"
+            android:textColor="@color/brand_primary"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- 底栏：目录 / 搜索 / 书签 / 设置（最多四个） -->
+    <LinearLayout
+        android:id="@+id/bottom_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="@color/reader_bar_bg"
+        android:paddingStart="6dp"
+        android:paddingEnd="6dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/btn_toc"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:paddingTop="14dp"
+            android:paddingBottom="14dp"
+            android:text="目录"
+            android:textColor="@color/reader_paper_fg"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/btn_search"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:paddingTop="14dp"
+            android:paddingBottom="14dp"
+            android:text="搜索"
+            android:textColor="@color/reader_paper_fg"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/btn_bookmarks"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:paddingTop="14dp"
+            android:paddingBottom="14dp"
+            android:text="书签"
+            android:textColor="@color/reader_paper_fg"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/btn_settings"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:paddingTop="14dp"
+            android:paddingBottom="14dp"
+            android:text="设置"
+            android:textColor="@color/reader_paper_fg"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <!-- 进度面板（工具栏显示时出现）：上方百分比 + 书签状态 + 日/夜切换，下方可拖动进度条 -->
+    <LinearLayout
+        android:id="@+id/progress_panel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_marginBottom="52dp"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/progress_meta_row"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginBottom="6dp"
+            android:background="@drawable/bg_progress_meta"
+            android:elevation="2dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp">
+
+            <!-- 书签在左：实心=本页已加书签，空心=没有 -->
+            <ImageView
+                android:id="@+id/progress_bookmark"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="书签"
+                android:padding="7dp"
+                android:src="@drawable/ic_bookmark_outline" />
+
+            <!-- 全书进度百分比放中间；两个图标等宽，保证文字居中 -->
+            <TextView
+                android:id="@+id/progress_percent"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:layout_marginEnd="4dp"
+                android:gravity="center"
+                android:minWidth="64dp"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp"
+                android:text="0.00%"
+                android:textColor="@color/brand_primary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <!-- 日夜切换在右 -->
+            <ImageView
+                android:id="@+id/progress_theme"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="夜间模式"
+                android:padding="7dp"
+                android:src="@drawable/ic_moon" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/progress_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp">
+
+            <TextView
+                android:id="@+id/btn_prev_chapter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="52dp"
+                android:background="?attr/selectableItemBackground"
+                android:gravity="center"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="10dp"
+                android:text="‹ 上一章"
+                android:textColor="@color/reader_paper_secondary"
+                android:textSize="11sp" />
+
+            <SeekBar
+                android:id="@+id/seek_reading_progress"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="4dp"
+                android:layout_marginEnd="4dp"
+                android:minHeight="5dp"
+                android:maxHeight="5dp"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="10dp"
+                android:progressDrawable="@drawable/reader_seek_track"
+                android:splitTrack="false"
+                android:thumb="@drawable/reader_seek_thumb"
+                android:thumbOffset="0dp" />
+
+            <TextView
+                android:id="@+id/btn_next_chapter"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="52dp"
+                android:background="?attr/selectableItemBackground"
+                android:gravity="center"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="10dp"
+                android:text="下一章 ›"
+                android:textColor="@color/reader_paper_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:paddingStart="15dp"
+    android:paddingEnd="15dp"
+    android:paddingTop="22dp"
+    android:paddingBottom="8dp"
+    android:clickable="true"
+    android:focusable="true">
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content">
+
+        <!-- 封面：书名在偏上部分，作者在下方（参考实体书） -->
+        <FrameLayout
+            android:id="@+id/cover"
+            android:layout_width="match_parent"
+            android:layout_height="132dp"
+            android:background="@color/brand_primary">
+
+            <TextView
+                android:id="@+id/cover_group"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|start"
+                android:layout_margin="6dp"
+                android:background="@drawable/bg_group_tag"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:paddingTop="2dp"
+                android:paddingBottom="2dp"
+                android:text="玄幻"
+                android:textColor="#F2FFFFFF"
+                android:textSize="9sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/cover_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:paddingTop="18dp"
+                android:gravity="top|center_horizontal"
+                android:lineSpacingExtra="2dp"
+                android:ellipsize="end"
+                android:textColor="#F2FFFFFF"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/cover_author"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="16dp"
+                android:gravity="bottom|center_horizontal"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:textColor="#C0FFFFFF"
+                android:textSize="10sp"
+                android:visibility="gone" />
+        </FrameLayout>
+
+        <!-- 阅读进度细条 -->
+        <View
+            android:id="@+id/progress_bar"
+            android:layout_width="0dp"
+            android:layout_height="3dp"
+            android:layout_gravity="bottom|start"
+            android:background="#E6FFFFFF" />
+
+        <TextView
+            android:id="@+id/check_mark"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_gravity="top|end"
+            android:layout_margin="6dp"
+            android:gravity="center"
+            android:text="✓"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
+            android:visibility="invisible"
+            android:background="@drawable/bg_check_circle" />
+    </FrameLayout>
+
+</FrameLayout>

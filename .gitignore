@@ -1,0 +1,25 @@
+# Gradle / Android build output
+.gradle/
+.gradle-home/
+.kotlin/
+.tmp/
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+local.properties
+
+# Release staging
+/dist/
+
+# IDE
+.idea/
+*.iml
+
+# Signing material (never commit)
+*.jks
+*.keystore
+
+# Local device state / logs
+.android_tool/
+*.log

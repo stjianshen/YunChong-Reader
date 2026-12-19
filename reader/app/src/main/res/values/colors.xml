@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 品牌色：墨绿 + 暖棕（见 docs/DESIGN.md §13.3） -->
+    <color name="brand_primary">#3E5C50</color>
+    <color name="brand_secondary">#8C6A4A</color>
+    <color name="brand_on_primary">#FFFFFF</color>
+
+    <!-- 阅读主题：纸白（默认） -->
+    <color name="reader_paper_bg">#FAF9F6</color>
+    <color name="reader_paper_fg">#1A1A1A</color>
+    <color name="reader_paper_secondary">#6B6B6B</color>
+    <!-- 底栏底色（日间） -->
+    <color name="reader_bar_bg">#F2F1EE</color>
+
+    <!-- 阅读主题：夜间（墨黑 + 暖灰字，降低蓝光与亮度） -->
+    <color name="reader_night_bg">#141414</color>
+    <color name="reader_night_bar">#1E1E1E</color>
+    <color name="reader_night_fg">#B8B5AD</color>
+    <color name="reader_night_secondary">#8A8A8A</color>
+    <color name="reader_night_accent">#9DB8AC</color>
+
+    <!-- 启动图标背景（自适应图标的底色） -->
+    <color name="ic_launcher_background">#3E6356</color>
+</resources>
