@@ -1,5 +1,7 @@
 package com.yunchong.reader.ui.reader
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Typeface
@@ -34,6 +36,10 @@ import com.yunchong.reader.core.pagination.PageTableCodec
 import com.yunchong.reader.core.search.ProximitySearch
 import com.yunchong.reader.core.search.SearchOptions
 import com.yunchong.reader.core.text.LineBreaks
+import com.yunchong.reader.core.text.NovelFormatOptions
+import com.yunchong.reader.core.text.NovelFormatResult
+import com.yunchong.reader.core.text.NovelFormatter
+import com.yunchong.reader.core.text.SelectionQuery
 import com.yunchong.reader.core.text.TextNormalize
 import com.yunchong.reader.core.text.TradSimpl
 import com.yunchong.reader.core.text.RepairOptions
@@ -121,6 +127,7 @@ class ReaderActivity : AppCompatActivity() {
     private var searchWindowLabel: TextView? = null
     private var searchCountLabel: TextView? = null
     private var searchCursor: Int = 0
+    private lateinit var selectionBar: LinearLayout
 
     /** 当前页表对应的布局签名，用于避免重复分页。 */
     private var currentLayoutHash: String? = null
@@ -160,6 +167,11 @@ class ReaderActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.btn_prev_chapter).setOnClickListener { gotoAdjacentChapter(-1) }
         findViewById<TextView>(R.id.btn_next_chapter).setOnClickListener { gotoAdjacentChapter(1) }
         hud = findViewById(R.id.hud)
+        selectionBar = findViewById(R.id.selection_bar)
+        findViewById<TextView>(R.id.selection_copy).setOnClickListener { copySelectionText() }
+        findViewById<TextView>(R.id.selection_search).setOnClickListener { searchSelectionText() }
+        findViewById<TextView>(R.id.selection_select_all).setOnClickListener { content.selectAllPage() }
+        findViewById<TextView>(R.id.selection_share).setOnClickListener { shareSelectionText() }
 
         configureContent()
         // 恢复上次的日间/夜间偏好，并按主题重刷整屏配色
@@ -272,6 +284,8 @@ class ReaderActivity : AppCompatActivity() {
                 preparePagination()
                 scheduleHudDismiss()
             }
+
+            override fun onTextSelectionChanged() = updateSelectionToolbar()
         }
     }
 
@@ -723,6 +737,8 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun toggleBottomBar() {
         val show = bottomBar.visibility != View.VISIBLE
+        // 打开底栏时收起选区，避免两个工具层同时叠在正文上
+        if (show) content.clearSelection()
         bottomBar.visibility = if (show) View.VISIBLE else View.GONE
         progressPanel.visibility = if (show) View.VISIBLE else View.GONE
         topRightBar.visibility = if (show) View.VISIBLE else View.GONE
@@ -787,6 +803,8 @@ class ReaderActivity : AppCompatActivity() {
         findViewById<View>(R.id.reader_root).setBackgroundColor(bg)
         content.textColor = fg
         content.chapterTitleColor = if (night) 0x99FFFFFF.toInt() else 0x99000000.toInt()
+        content.selectionColor = if (night) 0x559DB8AC else 0x553E5C50
+        content.selectionHandleColor = accent
         applyAppearanceToCanvas()
 
         hudTime.setTextColor(hudColor)
@@ -800,7 +818,19 @@ class ReaderActivity : AppCompatActivity() {
         for (id in intArrayOf(R.id.btn_details, R.id.btn_tools)) {
             findViewById<TextView>(id).apply {
                 setTextColor(accent)
-                backgroundTintList = if (night) ColorStateList.valueOf(0x1FFFFFFF) else null
+                // 与底栏同底色：原来用半透明胶囊，压在白纸 / 正文上几乎看不清
+                backgroundTintList = ColorStateList.valueOf(barBg)
+                // bg_settings_button 的原始颜色带 8% alpha；默认的 SRC_IN 会把 255 的 tint 也乘成半透明，
+                // 必须用 SRC_OVER 才能得到和底栏一样的实色
+                backgroundTintMode = android.graphics.PorterDuff.Mode.SRC_OVER
+            }
+        }
+        if (::selectionBar.isInitialized) {
+            selectionBar.backgroundTintList = ColorStateList.valueOf(barBg)
+            for (id in intArrayOf(
+                R.id.selection_copy, R.id.selection_search, R.id.selection_select_all, R.id.selection_share
+            )) {
+                findViewById<TextView>(id).setTextColor(accent)
             }
         }
         findViewById<TextView>(R.id.btn_prev_chapter).setTextColor(secondary)
@@ -1777,7 +1807,52 @@ class ReaderActivity : AppCompatActivity() {
         )
         encodingBody.addView(hintText("当前：$current。选错编码会乱码，随时可以改回来。"))
 
-        // ② 修复错误断行
+        // ② 智能格式化：统一段首缩进 / 清理空白（只改排版，不改文字和标点）
+        val formatBody = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+        }
+        formatBody.addView(
+            hintText("重新排版：统一每段段首缩进，章节标题和分隔线不缩进；顺手清掉行首尾的杂乱空白。只改空白和换行，不改正文文字与标点。先预览再应用。")
+        )
+        val formatIndentLabels = arrayOf(
+            "2 个全角空格（推荐）", "1 个全角空格", "不缩进（只清理空白）"
+        )
+        val formatIndents = arrayOf("\u3000\u3000", "\u3000", "")
+        val formatIndentGroup = android.widget.RadioGroup(this).apply {
+            orientation = android.widget.RadioGroup.VERTICAL
+        }
+        formatIndentLabels.forEachIndexed { index, label ->
+            formatIndentGroup.addView(android.widget.RadioButton(this).apply {
+                id = index + 101
+                text = label
+                textSize = 13f
+                isChecked = index == 0
+            })
+        }
+        formatBody.addView(formatIndentGroup)
+        val formatSkipHeadings = android.widget.CheckBox(this).apply {
+            text = "章节标题 / 分隔线不缩进"
+            textSize = 13f
+            isChecked = true
+        }
+        val formatRepairFirst = android.widget.CheckBox(this).apply {
+            text = "先合并被硬换行截断的句子（同「修复错误断行」）"
+            textSize = 13f
+            isChecked = false
+        }
+        formatBody.addView(formatSkipHeadings)
+        formatBody.addView(formatRepairFirst)
+        formatBody.addView(
+            actionRow("预览格式化", 0xFFB04A3A.toInt(), 0x14B04A3A) {
+                val checked = formatIndentGroup.checkedRadioButtonId
+                val indent = formatIndents.getOrElse(checked - 101) { "\u3000\u3000" }
+                dialog?.dismiss()
+                smartFormat(indent, formatSkipHeadings.isChecked, formatRepairFirst.isChecked)
+            }
+        )
+        formatBody.addView(hintText("应用后只改阅读内容并缓存；想写回文件请再用「写回本书文件」。"))
+
+        // ③ 修复错误断行
         val repairBody = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
         }
@@ -1789,7 +1864,7 @@ class ReaderActivity : AppCompatActivity() {
             }
         )
 
-        // ③ 保存
+        // ④ 保存
         val saveBody = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
         }
@@ -1807,7 +1882,7 @@ class ReaderActivity : AppCompatActivity() {
             }
         )
 
-        // ④ 简繁转换（映射表来自原版 APK 自带资源）
+        // ⑤ 简繁转换（映射表来自原版 APK 自带资源）
         val scriptBody = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
         }
@@ -1829,6 +1904,7 @@ class ReaderActivity : AppCompatActivity() {
             orientation = android.widget.LinearLayout.VERTICAL
             setPadding(dp(14), dp(6), dp(14), 0)
             addView(toolCard("编码", true, encodingBody))
+            addView(toolCard("智能格式化", true, formatBody))
             addView(toolCard("修复错误断行", true, repairBody))
             addView(toolCard("简繁转换", false, scriptBody))
             addView(toolCard("保存", false, saveBody))
@@ -1843,6 +1919,163 @@ class ReaderActivity : AppCompatActivity() {
             .setNegativeButton("关闭", null)
             .create()
         dialog.show()
+    }
+
+    private data class SmartFormatOutcome(
+        val result: NovelFormatResult,
+        val merged: Int
+    )
+
+    /** 格式化用的结构行判定：本书目录规则 / 内置章节规则，再加分隔线。 */
+    private fun formatHeadingMatcher(): (String) -> Boolean {
+        val pattern = savedTocPattern()
+        val custom = if (!pattern.isNullOrBlank() && pattern != "__auto__") {
+            runCatching { Regex(pattern) }.getOrNull()
+        } else {
+            null
+        }
+        val builtin = ChapterSplitter.titleMatcher(ChapterMode.CORE)
+        return { raw ->
+            val line = raw.trim()
+            val chapter = if (custom != null) {
+                custom.find(line)?.range?.first == 0
+            } else {
+                builtin(line)
+            }
+            chapter || NovelFormatter.looksLikeDivider(line)
+        }
+    }
+
+    /**
+     * 智能格式化：可选先按现有「错误断行」规则把硬换行合并成段，再统一段首缩进。
+     * 全程在后台计算；先给出统计和前后样例，用户点「应用到全文」才会替换阅读内容。
+     */
+    private fun smartFormat(indent: String, skipHeadings: Boolean, repairFirst: Boolean) {
+        if (fullText.isEmpty()) {
+            toast("还没有读到原文")
+            return
+        }
+        val source = fullText
+        val isHeading = formatHeadingMatcher()
+        val isChapterTitle: (String) -> Boolean = { raw ->
+            val line = raw.trim()
+            isHeading(line) && !NovelFormatter.looksLikeDivider(line)
+        }
+        lifecycleScope.launch {
+            val outcome = withContext(Dispatchers.Default) {
+                var merged = 0
+                var base = source
+                if (repairFirst) {
+                    val options = RepairOptions(
+                        minLineLength = 2,
+                        respectIndent = false,
+                        skipChapterTitles = true,
+                        isChapterTitle = { line -> isChapterTitle(line) }
+                    )
+                    val repaired = LineBreaks.repair(
+                        TextNormalize.collapseParagraphGaps(source), options
+                    )
+                    base = repaired.text
+                    merged = repaired.mergedCount
+                }
+                val result = NovelFormatter.format(
+                    text = base,
+                    options = NovelFormatOptions(indent = indent, skipHeadings = skipHeadings),
+                    isHeading = isHeading
+                )
+                SmartFormatOutcome(result, merged)
+            }
+            if (!outcome.result.changed && outcome.merged == 0) {
+                toast("格式已经很统一，无需调整")
+                return@launch
+            }
+            showFormatPreview(outcome, indent)
+        }
+    }
+
+    private fun clipFormatSample(text: String): String {
+        val limit = 64
+        return if (text.length <= limit) text else text.substring(0, limit) + "…"
+    }
+
+    private fun showFormatPreview(outcome: SmartFormatOutcome, indent: String) {
+        val r = outcome.result
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val indentLabel = when (indent.length) {
+            0 -> "不缩进"
+            1 -> "1 个全角空格"
+            else -> "2 个全角空格"
+        }
+        val summary = buildString {
+            append("将改动 ${r.changedLines} 行：\n")
+            append("· 正文 ${r.paragraphs} 段 → 段首缩进：$indentLabel\n")
+            if (r.headings > 0) append("· 章节标题 / 分隔线 ${r.headings} 行 → 不加缩进\n")
+            if (outcome.merged > 0) append("· 先合并硬换行 ${outcome.merged} 处\n")
+            if (r.trimmedChars > 0) append("· 清理行首尾空白 ${r.trimmedChars} 字符\n")
+            append("只改排版，不改正文文字与标点。")
+        }
+        box.addView(android.widget.TextView(this).apply {
+            text = summary
+            textSize = 13f
+            setTextColor(0xFF2B2B2B.toInt())
+            setLineSpacing(dp(3).toFloat(), 1f)
+        })
+        val samples = r.samples.take(4)
+        if (samples.isNotEmpty()) {
+            box.addView(hintText("效果预览（原文 → 格式化后）：").apply {
+                setPadding(0, dp(10), 0, 0)
+            })
+            samples.forEachIndexed { index, sample ->
+                val item = android.widget.LinearLayout(this).apply {
+                    orientation = android.widget.LinearLayout.VERTICAL
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        cornerRadius = 8f * resources.displayMetrics.density
+                        setColor(0x0A000000)
+                    }
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(6) }
+                }
+                item.addView(android.widget.TextView(this).apply {
+                    text = "${index + 1}. 原文：${clipFormatSample(sample.before)}"
+                    textSize = 11f
+                    setTextColor(0xFF8A8A8A.toInt())
+                })
+                item.addView(android.widget.TextView(this).apply {
+                    text = "    改后：${clipFormatSample(sample.after)}"
+                    textSize = 12f
+                    setTextColor(0xFF1F4D3E.toInt())
+                })
+                box.addView(item)
+            }
+            if (r.changedLines > samples.size) {
+                box.addView(hintText("…以及另外 ${r.changedLines - samples.size} 行变化").apply {
+                    setPadding(0, dp(8), 0, 0)
+                })
+            }
+        }
+        box.addView(hintText("应用后只改阅读内容并缓存；想写回文件请再用「写回本书文件」。"))
+        val scroll = android.widget.ScrollView(this).apply { addView(box) }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("智能格式化预览")
+            .setView(scroll)
+            .setPositiveButton("应用到全文") { _, _ ->
+                lifecycleScope.launch {
+                    val message = buildString {
+                        append("已格式化：正文 ${r.paragraphs} 段")
+                        if (outcome.merged > 0) append("，合并 ${outcome.merged} 处硬换行")
+                        append("（已缓存）")
+                    }
+                    applyText(r.text, message)
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     /** 整本简繁转换：预览 → 应用到全文（写入缓存）。 */
@@ -2470,9 +2703,86 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
+    // ---------------------------------------------------------------- 选字
+
+    /** 让选字工具条跟随选区：默认摆在选区上方，上方放不下（或会压到状态栏）就放到下方。 */
+    private fun updateSelectionToolbar() {
+        if (!::selectionBar.isInitialized) return
+        if (!content.hasSelection) {
+            selectionBar.visibility = View.GONE
+            return
+        }
+        if (bottomBar.visibility == View.VISIBLE) toggleBottomBar()
+        val bounds = content.selectionBounds()
+        if (bounds == null) {
+            selectionBar.visibility = View.GONE
+            return
+        }
+        val root = findViewById<View>(R.id.reader_root)
+        val rootWidth = root.width
+        val rootHeight = root.height
+        if (rootWidth <= 0 || rootHeight <= 0) {
+            selectionBar.post { if (content.hasSelection) updateSelectionToolbar() }
+            return
+        }
+        selectionBar.visibility = View.VISIBLE
+        selectionBar.measure(
+            View.MeasureSpec.makeMeasureSpec(rootWidth, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(rootHeight, View.MeasureSpec.AT_MOST)
+        )
+        val barWidth = selectionBar.measuredWidth
+        val barHeight = selectionBar.measuredHeight
+        val gap = dp(8)
+        val edge = dp(8)
+        val minTop = maxOf(lastInsetTop, 0) + dp(4)
+        var top = bounds.top.toInt() - barHeight - gap
+        if (top < minTop) top = bounds.bottom.toInt() + gap
+        top = top.coerceIn(minTop, maxOf(minTop, rootHeight - barHeight - edge))
+        val left = ((bounds.left + bounds.right) / 2f - barWidth / 2f).toInt()
+            .coerceIn(edge, maxOf(edge, rootWidth - barWidth - edge))
+        val params = selectionBar.layoutParams as android.widget.FrameLayout.LayoutParams
+        params.gravity = android.view.Gravity.TOP or android.view.Gravity.START
+        params.leftMargin = left
+        params.topMargin = top
+        selectionBar.layoutParams = params
+    }
+
+    private fun copySelectionText() {
+        val text = content.selectedText()
+        if (text.isEmpty()) return
+        val clipboard = getSystemService(ClipboardManager::class.java) ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText("云虫阅读", text))
+        content.clearSelection()
+        toast("已复制 ${text.length} 字")
+    }
+
+    /** 选字后直接全文搜索：选区压成单行查询，词多时把邻近窗口放大到能容下整段选区。 */
+    private fun searchSelectionText() {
+        val raw = content.selectedText()
+        if (raw.isBlank()) return
+        val query = SelectionQuery.normalize(raw)
+        content.clearSelection()
+        showSearch(query)
+    }
+
+    private fun shareSelectionText() {
+        val text = content.selectedText()
+        if (text.isEmpty()) return
+        content.clearSelection()
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        try {
+            startActivity(Intent.createChooser(send, "分享选中文字"))
+        } catch (t: Throwable) {
+            toast("没有可用的分享应用")
+        }
+    }
+
     // ---------------------------------------------------------------- 搜索
 
-    private fun showSearch() {
+    private fun showSearch(prefill: String? = null) {
         if (fullText.isEmpty()) return
 
         val dialog = BottomSheetDialog(this)
@@ -2531,7 +2841,17 @@ class ReaderActivity : AppCompatActivity() {
         dialog.show()
         dialog.setOnDismissListener { searchInput = null }
 
-        restoreSearchSession(recycler)
+        if (prefill.isNullOrBlank()) {
+            restoreSearchSession(recycler)
+        } else {
+            searchInput?.setText(prefill)
+            searchInput?.setSelection(prefill.length)
+            val wanted = prefill.length.coerceIn(5, SelectionQuery.MAX_LENGTH)
+            if ((searchSeek?.progress ?: 25) + 5 < wanted) {
+                searchSeek?.progress = wanted - 5
+            }
+            performSearch(recycler)
+        }
     }
 
     private fun performSearch(recycler: RecyclerView) {
@@ -2868,6 +3188,10 @@ class ReaderActivity : AppCompatActivity() {
         val guide = root.findViewById<View>(R.id.touch_guide)
         if (guide != null) {
             root.removeView(guide)
+            return
+        }
+        if (content.hasSelection) {
+            content.clearSelection()
             return
         }
         if (bottomBar.visibility == View.VISIBLE) {

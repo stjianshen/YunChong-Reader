@@ -41,6 +41,25 @@ interface BookDao {
     @Query("UPDATE book SET chapterCount = :count, wordCount = :words WHERE id = :id")
     suspend fun updateStats(id: Long, count: Int, words: Int)
 
+    /** 源文件变化后重新复制了副本：更新文件信息并清空旧的统计（阅读器会重新计算）。 */
+    @Query(
+        "UPDATE book SET fileSize = :fileSize, fileMtime = :fileMtime, encoding = :encoding, " +
+            "wordCount = 0, chapterCount = 0, sourceSize = :sourceSize, " +
+            "sourceLastModified = :sourceLastModified WHERE id = :id"
+    )
+    suspend fun updateAfterRefresh(
+        id: Long,
+        fileSize: Long,
+        fileMtime: Long,
+        encoding: String?,
+        sourceSize: Long,
+        sourceLastModified: Long
+    )
+
+    /** 旧版本导入的书：首次扫描只补记源文件指纹，不重读文件。 */
+    @Query("UPDATE book SET sourceSize = :sourceSize, sourceLastModified = :sourceLastModified WHERE id = :id")
+    suspend fun updateSourceFingerprint(id: Long, sourceSize: Long, sourceLastModified: Long)
+
     @Query("DELETE FROM book WHERE id = :id")
     suspend fun delete(id: Long)
 
@@ -50,13 +69,9 @@ interface BookDao {
     @Query("UPDATE book SET groupName = :group WHERE sourceDirId = :dirId AND sourcePath = :path")
     suspend fun updateGroupName(dirId: Long, path: String, group: String?)
 
-    /** 目录扫描时的兜底去重：同名同大小视为已导入（例如之前用单文件方式导入过）。 */
-    @Query("SELECT * FROM book WHERE title = :title AND fileSize = :size LIMIT 1")
-    suspend fun findByTitleAndSize(title: String, size: Long): BookEntity?
-
-    /** 所有已导入书的「标题|大小」键，用于预览阶段判断哪些是新的。 */
-    @Query("SELECT title || '|' || fileSize FROM book")
-    suspend fun allKeys(): List<String>
+    /** 单文件导入的判重：同一个来源文档 URI（即同一个文件位置）已经导入过。 */
+    @Query("SELECT * FROM book WHERE sourceUri = :uri LIMIT 1")
+    suspend fun findBySourceUri(uri: String): BookEntity?
 
     @Query("SELECT * FROM book WHERE id IN (:ids)")
     suspend fun allByIds(ids: List<Long>): List<BookEntity>
@@ -102,6 +117,9 @@ interface SourceDirDao {
 
     @Query("UPDATE source_dir SET keepStructure = :keep WHERE id = :id")
     suspend fun updateKeepStructure(id: Long, keep: Boolean)
+
+    @Query("UPDATE source_dir SET treeUri = :uri WHERE id = :id")
+    suspend fun updateTreeUri(id: Long, uri: String)
 
     @Query("DELETE FROM source_dir WHERE id = :id")
     suspend fun delete(id: Long)

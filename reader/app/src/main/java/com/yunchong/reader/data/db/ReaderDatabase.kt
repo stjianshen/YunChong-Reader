@@ -21,7 +21,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TocRuleEntity::class,
         SourceDirEntity::class
     ],
-    version = 3,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -68,6 +68,21 @@ abstract class ReaderDatabase : RoomDatabase() {
             }
         }
 
+        /** v3 → v4：记录源文件指纹（大小 + 修改时间），供增量扫描判断是否变化。 */
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE book ADD COLUMN sourceSize INTEGER")
+                db.execSQL("ALTER TABLE book ADD COLUMN sourceLastModified INTEGER")
+            }
+        }
+
+        /** v4 → v5：记录来源文档 URI，单文件导入也按「文件位置」判重（不再靠书名）。 */
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE book ADD COLUMN sourceUri TEXT")
+            }
+        }
+
         @Volatile
         private var instance: ReaderDatabase? = null
 
@@ -78,7 +93,7 @@ abstract class ReaderDatabase : RoomDatabase() {
                     ReaderDatabase::class.java,
                     NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { instance = it }
             }

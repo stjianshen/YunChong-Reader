@@ -7,16 +7,21 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.AttributeSet
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.animation.DecelerateInterpolator
+import java.text.BreakIterator
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.hypot
 
 /** 一页要画的内容：正文 + 可选的章节标题（仅章节首页非空）。 */
 data class PageContent(val text: CharSequence, val title: CharSequence? = null)
@@ -41,6 +46,8 @@ class PageSurfaceView @JvmOverloads constructor(
         fun onTextSizeSettled()
         /** 顶部下拉：加书签。 */
         fun onPullDown()
+        /** 长按选字 / 拖动手柄 / 选区被收起：Activity 据此摆放或隐藏选字工具条。 */
+        fun onTextSelectionChanged()
     }
 
     var listener: Listener? = null
@@ -182,14 +189,52 @@ class PageSurfaceView @JvmOverloads constructor(
     private val edgeWidth = density * 24
     private var surfaceReady = false
 
+    // ------------------------------------------------------------ 选字
+
+    /** 当前页选区（相对 currentPage.text 的字符下标，end 不含）；-1 表示未选字。 */
+    var selectionStart: Int = -1
+        private set
+    var selectionEnd: Int = -1
+        private set
+    val hasSelection: Boolean
+        get() = selectionStart in 0 until selectionEnd && selectionEnd <= currentPage.text.length
+
+    /** 选区底色与手柄颜色（跟随日/夜主题，由 Activity 设置）。 */
+    var selectionColor: Int = 0x553E5C50
+    var selectionHandleColor: Int = 0xFF3E5C50.toInt()
+
+    private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val handleRadius = density * 9f
+    private val handleHitSlop = density * 12f
+    /** 0 = 无，1 = 起点手柄，2 = 终点手柄。 */
+    private var activeHandle = 0
+    private var longPressFired = false
+    private var wordDragActive = false
+    private var wordAnchorStart = 0
+    private var wordAnchorEnd = 0
+    private var downOnText = false
+    private val longPressRunnable = Runnable {
+        if (downOnText && !dragging && !pullDownMode && edgeMode == 0 && !hasSelection) {
+            longPressFired = true
+            beginWordSelection(downX, downY)
+        }
+    }
+
     init {
         holder.addCallback(this)
         setWillNotDraw(true)
+        selectionPaint.color = selectionColor
+        handlePaint.color = selectionHandleColor
     }
 
     // ------------------------------------------------------------ 外部接口
 
     fun setPage(prev: PageContent?, current: PageContent, next: PageContent?) {
+        if (selectionStart >= 0) {
+            resetSelection()
+            listener?.onTextSelectionChanged()
+        }
         prevPage = prev
         currentPage = current
         nextPage = next
@@ -199,6 +244,50 @@ class PageSurfaceView @JvmOverloads constructor(
         offsetX = 0f
         offsetY = 0f
         requestFrame()
+    }
+
+    /** 选区在视图坐标中的范围（不含手柄）；无选区时为 null。 */
+    fun selectionBounds(): RectF? {
+        if (!hasSelection) return null
+        val layout = ensureCurrentLayout() ?: return null
+        val startLine = layout.getLineForOffset(selectionStart)
+        val endLine = layout.getLineForOffset((selectionEnd - 1).coerceAtLeast(selectionStart))
+        val textTop = paddingTopPx + bodyTopOffset()
+        return RectF(
+            paddingLeftPx.toFloat(),
+            (textTop + layout.getLineTop(startLine)).toFloat(),
+            (paddingLeftPx + contentWidth()).toFloat(),
+            (textTop + layout.getLineBottom(endLine)).toFloat()
+        )
+    }
+
+    fun selectedText(): String =
+        if (hasSelection) currentPage.text.subSequence(selectionStart, selectionEnd).toString() else ""
+
+    fun clearSelection() {
+        if (selectionStart < 0 && selectionEnd < 0) return
+        resetSelection()
+        requestFrame()
+        listener?.onTextSelectionChanged()
+    }
+
+    /** 选中当前页全部正文（工具条「全选」）。 */
+    fun selectAllPage() {
+        val total = currentPage.text.length
+        if (total == 0) return
+        selectionStart = 0
+        selectionEnd = total
+        activeHandle = 0
+        requestFrame()
+        listener?.onTextSelectionChanged()
+    }
+
+    private fun resetSelection() {
+        selectionStart = -1
+        selectionEnd = -1
+        activeHandle = 0
+        longPressFired = false
+        wordDragActive = false
     }
 
     fun contentWidth(): Int = (width - paddingLeftPx - paddingRightPx).coerceAtLeast(0)
@@ -294,8 +383,30 @@ class PageSurfaceView @JvmOverloads constructor(
             else -> drawPage(canvas, current, currentPage.title, 0f, 0f)
         }
 
+        if (hasSelection && offsetX == 0f && offsetY == 0f) {
+            drawSelection(canvas)
+        }
         drawBookmarkRibbon(canvas)
         if (useAlpha) canvas.restore()
+    }
+
+    /** 选区底色 + 两个圆形手柄（画在正文之上、书签带之下）。 */
+    private fun drawSelection(canvas: Canvas) {
+        if (!hasSelection) return
+        val layout = currentLayout ?: return
+        selectionPaint.color = selectionColor
+        val path = android.graphics.Path()
+        layout.getSelectionPath(selectionStart, selectionEnd, path)
+        canvas.save()
+        canvas.translate(paddingLeftPx.toFloat(), (paddingTopPx + bodyTopOffset()).toFloat())
+        canvas.drawPath(path, selectionPaint)
+        canvas.restore()
+
+        handlePaint.color = selectionHandleColor
+        val start = handleCenter(layout, selectionStart, true)
+        val end = handleCenter(layout, selectionEnd, false)
+        canvas.drawCircle(start.x, start.y, handleRadius, handlePaint)
+        canvas.drawCircle(end.x, end.y, handleRadius, handlePaint)
     }
 
     /** 右上角的书签带（页内浮层，不随翻页动画移动）。 */
@@ -379,6 +490,9 @@ class PageSurfaceView @JvmOverloads constructor(
     // ------------------------------------------------------------ 触摸
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            removeCallbacks(longPressRunnable)
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 animator?.cancel()
@@ -391,18 +505,47 @@ class PageSurfaceView @JvmOverloads constructor(
                 offsetX = 0f
                 offsetY = 0f
                 accumulatedTextDelta = 0f
+                removeCallbacks(longPressRunnable)
+                longPressFired = false
+                wordDragActive = false
+                activeHandle = 0
+                downOnText = false
                 downInTopBand = event.y >= topPullBandStart() &&
                     event.y <= topPullBandStart() + height * TOP_PULL_BAND
                 downIntent = GestureResolver.resolveTap(event.x, event.y, width, height, edgeWidth)
                 // 边缘手势改为「拖动时才判定」，这样边缘单击仍按分区翻页，不会变成死区
                 edgeMode = 0
                 lastEdgeY = event.y
+                if (hasSelection) {
+                    val handle = hitHandle(event.x, event.y)
+                    if (handle != 0) {
+                        activeHandle = handle
+                    } else {
+                        // 点选区外只收起选区，不触发翻页 / 菜单
+                        clearSelection()
+                        downIntent = GestureIntent.None
+                    }
+                    return true
+                }
+                downOnText = isInsideText(event.x, event.y)
+                if (downOnText) postDelayed(longPressRunnable, LONG_PRESS_MS)
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
+                if (activeHandle != 0) {
+                    dragSelectionHandle(event.x, event.y)
+                    return true
+                }
+                if (longPressFired) {
+                    if (wordDragActive) dragWordSelection(event.x, event.y)
+                    return true
+                }
                 val dx = event.x - downX
                 val dy = event.y - downY
+                if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                    removeCallbacks(longPressRunnable)
+                }
                 when (edgeMode) {
                     1 -> {
                         val delta = lastEdgeY - event.y
@@ -456,6 +599,13 @@ class PageSurfaceView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_UP -> {
+                removeCallbacks(longPressRunnable)
+                if (longPressFired || activeHandle != 0) {
+                    activeHandle = 0
+                    longPressFired = false
+                    wordDragActive = false
+                    return true
+                }
                 val dx = event.x - downX
                 val dy = event.y - downY
                 val moved = abs(dx) > touchSlop || abs(dy) > touchSlop
@@ -485,6 +635,10 @@ class PageSurfaceView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(longPressRunnable)
+                activeHandle = 0
+                longPressFired = false
+                wordDragActive = false
                 edgeMode = 0
                 dragging = false
                 dragAxis = 0
@@ -494,6 +648,169 @@ class PageSurfaceView @JvmOverloads constructor(
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    // ------------------------------------------------------------ 选字命中 / 拖动
+
+    private fun bodyTopOffset(): Int =
+        if (currentPage.title != null && chapterTitleHeightPx > 0) chapterTitleHeightPx else 0
+
+    private fun ensureCurrentLayout(): StaticLayout? =
+        currentLayout ?: buildLayout(currentPage.text)?.also { currentLayout = it }
+
+    private fun isInsideText(x: Float, y: Float): Boolean {
+        val layout = ensureCurrentLayout() ?: return false
+        if (x < paddingLeftPx || x > paddingLeftPx + contentWidth()) return false
+        val localY = y - paddingTopPx - bodyTopOffset()
+        return localY >= 0f && localY <= layout.height
+    }
+
+    /** 视图坐标 → 当前页 text 内的字符下标（按行、按字宽就近吸附）。 */
+    private fun offsetForPoint(layout: StaticLayout, x: Float, y: Float): Int {
+        val localY = (y - paddingTopPx - bodyTopOffset()).toInt()
+            .coerceIn(0, maxOf(0, layout.height - 1))
+        val line = layout.getLineForVertical(localY)
+        val localX = (x - paddingLeftPx).coerceIn(0f, contentWidth().toFloat())
+        return layout.getOffsetForHorizontal(line, localX).coerceIn(0, currentPage.text.length)
+    }
+
+    private fun beginWordSelection(x: Float, y: Float) {
+        val layout = ensureCurrentLayout() ?: return
+        val text = currentPage.text
+        if (text.isEmpty()) return
+        val offset = offsetForPoint(layout, x, y)
+        val range = wordRangeAt(text, offset)
+        if (range.isEmpty()) return
+        selectionStart = range.first
+        selectionEnd = range.last + 1
+        wordAnchorStart = selectionStart
+        wordAnchorEnd = selectionEnd
+        wordDragActive = true
+        activeHandle = 0
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        requestFrame()
+        listener?.onTextSelectionChanged()
+    }
+
+    /**
+     * 长按位置的初始选区：按系统词边界（中文用 ICU 分词）选词，落点在空白上时吸到最近的字。
+     * 词边界不可用（整段连成一大块等）时退化为单字，并限制在 [MAX_WORD_CHARS] 字内。
+     */
+    private fun wordRangeAt(text: CharSequence, offset: Int): IntRange {
+        val n = text.length
+        if (n == 0) return IntRange.EMPTY
+        var i = offset.coerceIn(0, n - 1)
+        if (isBlankChar(text[i])) {
+            var l = i
+            var r = i
+            while (l > 0 && isBlankChar(text[l])) l--
+            while (r < n - 1 && isBlankChar(text[r])) r++
+            i = when {
+                !isBlankChar(text[l]) -> l
+                !isBlankChar(text[r]) -> r
+                else -> i
+            }
+        }
+        var start = i
+        var end = i + 1
+        try {
+            val iterator = BreakIterator.getWordInstance(Locale.getDefault())
+            iterator.setText(text.toString())
+            val boundary = iterator.following(i)
+            val s = iterator.previous()
+            if (boundary != BreakIterator.DONE && s != BreakIterator.DONE && s <= i && boundary > i) {
+                start = s
+                end = boundary
+            }
+        } catch (_: Throwable) {
+            start = i
+            end = i + 1
+        }
+        start = start.coerceIn(0, n - 1)
+        end = end.coerceIn(start + 1, n)
+        if ((start until end).all { isBlankChar(text[it]) }) {
+            start = i
+            end = i + 1
+        }
+        if (end - start > MAX_WORD_CHARS) {
+            start = maxOf(start, i - MAX_WORD_CHARS / 2)
+            end = minOf(end, start + MAX_WORD_CHARS)
+        }
+        return start..(end - 1)
+    }
+
+    private fun isBlankChar(c: Char): Boolean = c.isWhitespace() || Character.isSpaceChar(c)
+
+    private fun handleCenter(layout: StaticLayout, offset: Int, isStart: Boolean): PointF {
+        val top = paddingTopPx + bodyTopOffset()
+        if (isStart) {
+            val line = layout.getLineForOffset(offset.coerceIn(0, currentPage.text.length))
+            val x = if (offset <= layout.getLineStart(line)) {
+                layout.getLineLeft(line).toFloat()
+            } else {
+                layout.getPrimaryHorizontal(offset)
+            }
+            return PointF(paddingLeftPx + x, top + layout.getLineBottom(line) + handleRadius * 0.5f)
+        }
+        val index = (offset - 1).coerceIn(0, maxOf(0, currentPage.text.length - 1))
+        val line = layout.getLineForOffset(index)
+        val lineEnd = layout.getLineEnd(line)
+        val x = if (offset >= lineEnd) {
+            layout.getLineRight(line).toFloat()
+        } else {
+            layout.getPrimaryHorizontal(offset)
+        }
+        return PointF(paddingLeftPx + x, top + layout.getLineBottom(line) + handleRadius * 0.5f)
+    }
+
+    private fun hitHandle(x: Float, y: Float): Int {
+        if (!hasSelection) return 0
+        val layout = currentLayout ?: return 0
+        val start = handleCenter(layout, selectionStart, true)
+        val end = handleCenter(layout, selectionEnd, false)
+        val ds = hypot(x - start.x, y - start.y)
+        val de = hypot(x - end.x, y - end.y)
+        val limit = handleRadius + handleHitSlop
+        return when {
+            ds <= limit && ds <= de -> 1
+            de <= limit -> 2
+            else -> 0
+        }
+    }
+
+    private fun applySelection(newStart: Int, newEnd: Int) {
+        val total = currentPage.text.length
+        val s = newStart.coerceIn(0, total)
+        val e = newEnd.coerceIn(0, total)
+        if (e <= s) return
+        if (s == selectionStart && e == selectionEnd) return
+        selectionStart = s
+        selectionEnd = e
+        requestFrame()
+        listener?.onTextSelectionChanged()
+    }
+
+    /** 拖动手柄调整选区（至少保留一个字）。 */
+    private fun dragSelectionHandle(x: Float, y: Float) {
+        val layout = currentLayout ?: return
+        // 手柄圆心画在行底下方半个半径处：映射回文字时扣掉这段，
+        // 否则手指停在手柄圆心位置上水平拖动也会被算成下一行。
+        val offset = offsetForPoint(layout, x, y - handleRadius * 0.5f - 1f)
+        when (activeHandle) {
+            1 -> applySelection(offset.coerceAtMost(selectionEnd - 1), selectionEnd)
+            2 -> applySelection(selectionStart, offset.coerceAtLeast(selectionStart + 1))
+        }
+    }
+
+    /** 长按后不松手直接拖动：从长按词向两侧扩展选区。 */
+    private fun dragWordSelection(x: Float, y: Float) {
+        val layout = currentLayout ?: return
+        val offset = offsetForPoint(layout, x, y)
+        when {
+            offset < wordAnchorStart -> applySelection(offset, wordAnchorEnd)
+            offset >= wordAnchorEnd -> applySelection(wordAnchorStart, offset)
+            else -> applySelection(wordAnchorStart, wordAnchorEnd)
+        }
     }
 
     private fun clampHorizontal(dx: Float): Float = when {
@@ -633,5 +950,11 @@ class PageSurfaceView @JvmOverloads constructor(
 
         /** 下拉超过屏幕高度的 8% 才算触发。 */
         const val TOP_PULL_TRIGGER = 0.08f
+
+        /** 长按进入选字的时长。 */
+        const val LONG_PRESS_MS = 450L
+
+        /** 初始「词」选区最多取多少个字（中文词边界可能把整段连成一块）。 */
+        const val MAX_WORD_CHARS = 32
     }
 }

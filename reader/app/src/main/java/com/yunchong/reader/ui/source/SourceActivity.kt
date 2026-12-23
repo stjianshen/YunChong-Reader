@@ -18,8 +18,10 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.yunchong.reader.R
 import com.yunchong.reader.data.BookImporter
+import com.yunchong.reader.data.ImportPreview
 import com.yunchong.reader.data.db.ReaderDatabase
 import com.yunchong.reader.data.db.SourceDirEntity
+import com.yunchong.reader.ui.scan.ScanController
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -32,6 +34,7 @@ class SourceActivity : AppCompatActivity() {
 
     private lateinit var db: ReaderDatabase
     private lateinit var importer: BookImporter
+    private lateinit var scanController: ScanController
     private lateinit var adapter: SourceAdapter
 
     private val pickTree = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -44,6 +47,7 @@ class SourceActivity : AppCompatActivity() {
 
         db = ReaderDatabase.get(this)
         importer = BookImporter(this, db)
+        scanController = ScanController(this, importer)
         adapter = SourceAdapter(
             onRescan = { dir -> rescan(dir) },
             onRemove = { dir -> confirmRemove(dir) },
@@ -77,6 +81,8 @@ class SourceActivity : AppCompatActivity() {
                 fab.visibility = View.VISIBLE
             }
         }
+        // 打开源目录页时自动检查一次有没有新书 / 源文件变化；有才询问是否增量添加
+        scanController.checkUpdatesOnOpen()
     }
 
     private fun addDir(uri: Uri) {
@@ -84,29 +90,48 @@ class SourceActivity : AppCompatActivity() {
             try {
                 contentResolver.takePersistableUriPermission(
                     uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
             } catch (_: SecurityException) {
-                // 某些文件管理器不给持久权限，本次扫描仍可用
+                // 某些文件管理器只给读权限：退回仅读的持久授权，本次扫描仍可用
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: SecurityException) {
+                    // 连读权限也不给（少数文件管理器）：本次扫描仍可用
+                }
             }
             val name = android.provider.DocumentsContract.getTreeDocumentId(uri)
                 .substringAfterLast(':')
                 .ifEmpty { "源目录" }
-            val preview = importer.preview(uri)
-            if (preview.total == 0) {
-                    toast("「$name」里没有找到 TXT 文件")
+            val existing = importer.findSourceDir(uri)
+            if (existing != null) {
+                scanController.syncDirs(listOf(existing.id))
                 return@launch
             }
-            if (preview.newItems.isEmpty()) {
-                toast("「$name」共 ${preview.total} 本，都已在书架")
-                return@launch
+            scanController.preview(uri, name) { preview ->
+                if (preview.cancelled) return@preview
+                if (preview.total == 0) {
+                    toast(
+                        if (preview.failedFolders > 0) "无法读取「$name」中的 ${preview.failedFolders} 个文件夹"
+                        else "「$name」里没有找到 TXT 文件"
+                    )
+                    return@preview
+                }
+                if (preview.newItems.isEmpty()) {
+                    toast("「$name」共 ${preview.total} 本，都已在书架")
+                    return@preview
+                }
+                showImportPreview(uri, name, preview)
             }
-            showImportPreview(uri, name, preview)
         }
     }
 
     /** 导入预览：显示数量与书名，并可选「保留文件夹层级」。 */
-    private fun showImportPreview(uri: Uri, dirName: String, preview: com.yunchong.reader.data.ImportPreview) {
+    private fun showImportPreview(uri: Uri, dirName: String, preview: ImportPreview) {
         val box = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             val pad = (20 * resources.displayMetrics.density).toInt()
@@ -115,6 +140,7 @@ class SourceActivity : AppCompatActivity() {
         val summary = buildString {
             append("发现 ${preview.total} 本，其中新增 ${preview.newItems.size} 本")
             if (preview.existingCount > 0) append("，已在书架 ${preview.existingCount} 本")
+            if (preview.failedFolders > 0) append("，${preview.failedFolders} 个文件夹无法读取")
         }
         box.addView(android.widget.TextView(this).apply {
             text = summary
@@ -157,13 +183,7 @@ class SourceActivity : AppCompatActivity() {
                     .putBoolean("keep_structure", keepStructure).apply()
                 lifecycleScope.launch {
                     val dirId = importer.registerSourceDir(uri, dirName)
-                    val summaryResult = importer.importDocuments(dirId, preview.newItems, keepStructure)
-                    val skipped = preview.existingCount
-                    toast(
-                        "已导入 ${summaryResult.added} 本" +
-                            if (skipped > 0) "，$skipped 本已在书架" else "" +
-                            if (keepStructure) "（已按文件夹分组）" else ""
-                    )
+                    scanController.importItems(dirId, preview.newItems, keepStructure, dirName)
                 }
             }
             .setNegativeButton("取消", null)
@@ -171,10 +191,7 @@ class SourceActivity : AppCompatActivity() {
     }
 
     private fun rescan(dir: SourceDirEntity) {
-        lifecycleScope.launch {
-            val summary = importer.rescan(dir.id)
-            toast("重新扫描：新增 ${summary.added} 本，跳过 ${summary.skipped} 本")
-        }
+        scanController.syncDirs(listOf(dir.id))
     }
 
     private fun confirmRemove(dir: SourceDirEntity) {

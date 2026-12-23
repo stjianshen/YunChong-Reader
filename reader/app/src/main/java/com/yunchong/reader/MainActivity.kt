@@ -15,10 +15,12 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.yunchong.reader.data.BookImporter
+import com.yunchong.reader.data.ImportPreview
 import com.yunchong.reader.data.ImportResult
 import com.yunchong.reader.data.db.BookEntity
 import com.yunchong.reader.data.db.ReaderDatabase
 import com.yunchong.reader.ui.reader.ReaderActivity
+import com.yunchong.reader.ui.scan.ScanController
 import com.yunchong.reader.ui.shelf.BookAdapter
 import kotlinx.coroutines.launch
 
@@ -29,6 +31,8 @@ import kotlinx.coroutines.launch
 class MainActivity : AppCompatActivity() {
 
     private lateinit var db: ReaderDatabase
+    private lateinit var importer: BookImporter
+    private lateinit var scanController: ScanController
     private lateinit var adapter: BookAdapter
     private lateinit var selectionBar: View
     private lateinit var selectionCount: TextView
@@ -56,11 +60,19 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) addSourceDir(uri)
     }
 
+    /** 勾选「删除源文件」但源目录只有读权限时，记下待删除的书籍等用户重新选择文件夹授权。 */
+    private var pendingReauthIds: List<Long>? = null
+    private val reauthTree = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        handleReauthResult(uri)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         db = ReaderDatabase.get(this)
+        importer = BookImporter(this, db)
+        scanController = ScanController(this, importer)
         groupFilter = intent.getStringExtra(EXTRA_GROUP)
         searchQuery = intent.getStringExtra(EXTRA_SEARCH).orEmpty()
         adapter = BookAdapter(
@@ -164,6 +176,8 @@ class MainActivity : AppCompatActivity() {
                 emptyHint.visibility = if (books.isEmpty()) View.VISIBLE else View.GONE
             }
         }
+        // 打开书架时自动体检源目录（只比对指纹、不复制）；有新增/变化才询问是否增量添加
+        scanController.checkUpdatesOnOpen()
     }
 
     /** 导入入口：单文件 / 整个文件夹（登记为源目录）/ 源目录管理。 */
@@ -186,18 +200,31 @@ class MainActivity : AppCompatActivity() {
             try {
                 contentResolver.takePersistableUriPermission(
                     uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
             } catch (_: SecurityException) {
-                // 部分文件管理器不授予持久权限，本次扫描仍可用
+                // 部分文件管理器只给读权限：退回仅读的持久授权，本次扫描仍可用
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: SecurityException) {
+                    // 连读权限也不给（少数文件管理器）：本次扫描仍可用
+                }
             }
-            val importer = BookImporter(this@MainActivity, db)
             val name = android.provider.DocumentsContract.getTreeDocumentId(uri)
                 .substringAfterLast(':')
                 .ifEmpty { "源目录" }
-            toast("正在扫描「$name」…")
-            val preview = importer.preview(uri)
-            showImportPreview(uri, name, preview)
+            // 已经登记过的文件夹：直接走增量同步（只导入新增 / 有变化的书）
+            val existing = importer.findSourceDir(uri)
+            if (existing != null) {
+                scanController.syncDirs(listOf(existing.id))
+            } else {
+                scanController.preview(uri, name) { preview ->
+                    showImportPreview(uri, name, preview)
+                }
+            }
         }
     }
 
@@ -205,10 +232,14 @@ class MainActivity : AppCompatActivity() {
     private fun showImportPreview(
         treeUri: Uri,
         dirName: String,
-        preview: com.yunchong.reader.data.ImportPreview
+        preview: ImportPreview
     ) {
+        if (preview.cancelled) return
         if (preview.total == 0) {
-            toast("「$dirName」里没有找到 TXT 文件")
+            toast(
+                if (preview.failedFolders > 0) "无法读取「$dirName」中的 ${preview.failedFolders} 个文件夹"
+                else "「$dirName」里没有找到 TXT 文件"
+            )
             return
         }
         if (preview.newItems.isEmpty()) {
@@ -222,6 +253,7 @@ class MainActivity : AppCompatActivity() {
         val summary = buildString {
             append("发现 ${preview.total} 本，其中新增 ${preview.newItems.size} 本")
             if (preview.existingCount > 0) append("，已在书架 ${preview.existingCount} 本")
+            if (preview.failedFolders > 0) append("，${preview.failedFolders} 个文件夹无法读取")
         }
         view.findViewById<TextView>(R.id.summary).text = summary
 
@@ -252,15 +284,8 @@ class MainActivity : AppCompatActivity() {
             getSharedPreferences("shelf", MODE_PRIVATE).edit().putBoolean("keep_structure", keep).apply()
             sheet.dismiss()
             lifecycleScope.launch {
-                val importer = BookImporter(this@MainActivity, db)
                 val dirId = importer.registerSourceDir(treeUri, dirName)
-                val summaryResult = importer.importDocuments(dirId, preview.newItems, keep)
-                val skipped = preview.existingCount
-                toast(
-                    "已导入 ${summaryResult.added} 本" +
-                        (if (skipped > 0) "，$skipped 本已在书架（未重复导入）" else "") +
-                        (if (keep) "（已按文件夹分组）" else "")
-                )
+                scanController.importItems(dirId, preview.newItems, keep, dirName)
             }
         }
 
@@ -304,6 +329,7 @@ class MainActivity : AppCompatActivity() {
                         .show()
                 }
                 is ImportResult.Failed -> toast("导入失败：${result.reason}")
+                ImportResult.Cancelled -> toast("已取消导入")
             }
         }
     }
@@ -458,16 +484,153 @@ class MainActivity : AppCompatActivity() {
             toast("先选几本")
             return
         }
-        var includeSource = false
+        // 书架搜索框还聚焦时键盘会留在弹窗后面，先把键盘收起再弹确认框
+        hideKeyboard(findViewById(R.id.search_input))
+        val selected = currentBooks.filter { it.id in ids }
+        val eligible = selected.count { it.sourceDirId != null && it.sourcePath != null }
+        val prefs = getSharedPreferences("shelf", MODE_PRIVATE)
+        val remembered = prefs.getBoolean(PREF_DELETE_SOURCE, false)
+        val density = resources.displayMetrics.density
+
+        // 对齐开源阅读 App 的删除提醒：「提醒 / 是否确认删除？」+可勾选「删除源文件」。
+        // 勾选状态存 SharedPreferences，下次打开沿用上次确认时的选择。
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(
+                (24 * density).toInt(), (6 * density).toInt(),
+                (24 * density).toInt(), 0
+            )
+        }
+        val checkSource = com.google.android.material.checkbox.MaterialCheckBox(this).apply {
+            text = "删除源文件"
+            textSize = 15f
+            isChecked = remembered && eligible > 0
+            isEnabled = eligible > 0
+        }
+        val note = TextView(this).apply {
+            textSize = 12f
+            setTextColor(0xFF8A8A8A.toInt())
+            text = when {
+                eligible == 0 -> "所选书籍不是从目录导入，没有可同时删除的外部原文件。"
+                eligible < ids.size ->
+                    "其中 $eligible 本来自源目录，会同时删除它们的外部原文件；其余没有可删除的外部原文件。"
+                else -> "删除源文件会同时删除外部存储上的原 TXT 文件，无法恢复。"
+            }
+            setPadding(0, 0, 0, 0)
+        }
+        box.addView(checkSource)
+        box.addView(
+            note,
+            android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        val bookTitle = selected.firstOrNull()?.title.orEmpty()
+        val briefTitle = if (bookTitle.length > 24) bookTitle.take(24) + "…" else bookTitle
+        val message = when {
+            ids.size != 1 -> "是否确认删除选中的 ${ids.size} 本书？"
+            briefTitle.isNotBlank() -> "是否确认删除《$briefTitle》？"
+            else -> "是否确认删除？"
+        }
         androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("删除 ${ids.size} 本书")
-            .setSingleChoiceItems(
-                arrayOf("仅删除书架记录与应用内缓存", "同时删除外部原文件"),
-                0
-            ) { _, which -> includeSource = which == 1 }
-            .setPositiveButton("删除") { _, _ -> performDelete(ids, includeSource) }
-            .setNegativeButton("取消", null)
+            .setTitle("提醒")
+            .setMessage(message)
+            .setView(box)
+            .setPositiveButton("是") { _, _ ->
+                if (eligible > 0) {
+                    prefs.edit().putBoolean(PREF_DELETE_SOURCE, checkSource.isChecked).apply()
+                }
+                requestDelete(ids, eligible > 0 && checkSource.isChecked)
+            }
+            .setNegativeButton("否", null)
             .show()
+    }
+
+    /**
+     * 勾选「删除源文件」后的入口：源目录只有读权限时（旧版登记只持久化了读权限），
+     * 先请用户通过系统文件选择器重新选中该文件夹补上读写授权，再继续删除。
+     */
+    private fun requestDelete(ids: List<Long>, includeSource: Boolean) {
+        if (!includeSource) {
+            performDelete(ids, false)
+            return
+        }
+        lifecycleScope.launch {
+            val books = db.bookDao().allByIds(ids)
+            val dirs = db.sourceDirDao().all().associateBy { it.id }
+            val needing = books.mapNotNull { it.sourceDirId }.distinct()
+                .mapNotNull { dirs[it] }
+                .filter { !hasPersistedWrite(it.treeUri) }
+            if (needing.isEmpty()) {
+                performDelete(ids, true)
+                return@launch
+            }
+            pendingReauthIds = ids
+            val first = needing.first()
+            androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
+                .setTitle("需要重新授权")
+                .setMessage(
+                    "要删除「${first.name}」里的外部原文件，需要重新选择一次该文件夹来确认读写权限" +
+                        "（系统文件授权限制）。书架中的书和阅读进度不受影响。"
+                )
+                .setPositiveButton("去重新选择") { _, _ ->
+                    reauthTree.launch(Uri.parse(first.treeUri))
+                }
+                .setNegativeButton("取消") { _, _ -> pendingReauthIds = null }
+                .setOnCancelListener { pendingReauthIds = null }
+                .show()
+        }
+    }
+
+    private fun hasPersistedWrite(treeUri: String): Boolean =
+        contentResolver.persistedUriPermissions.any {
+            it.uri.toString() == treeUri && it.isWritePermission
+        }
+
+    /** 用户重新选中文件夹后的回调：确认是原源目录 → 持久化读写授权 → 继续删除。 */
+    private fun handleReauthResult(uri: Uri?) {
+        val ids = pendingReauthIds ?: return
+        pendingReauthIds = null
+        if (uri == null) {
+            toast("已取消，未删除")
+            return
+        }
+        lifecycleScope.launch {
+            val dirs = db.sourceDirDao().all()
+            val treeId = runCatching {
+                android.provider.DocumentsContract.getTreeDocumentId(uri)
+            }.getOrNull()
+            val matched = dirs.firstOrNull { dir ->
+                dir.treeUri == uri.toString() ||
+                    (treeId != null && runCatching {
+                        android.provider.DocumentsContract.getTreeDocumentId(Uri.parse(dir.treeUri))
+                    }.getOrNull() == treeId)
+            }
+            if (matched == null) {
+                toast("选择的文件夹不是已登记的源目录，未删除")
+                return@launch
+            }
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (t: Throwable) {
+                toast("重新授权失败：${t.message ?: "系统未授予读写权限"}")
+                return@launch
+            }
+            // 文件选择器返回的 URI 编码可能和旧记录不同；统一成新的，后面按它查持久写权限
+            if (matched.treeUri != uri.toString()) {
+                db.sourceDirDao().updateTreeUri(matched.id, uri.toString())
+            }
+            if (!hasPersistedWrite(uri.toString())) {
+                toast("没有拿到该文件夹的写权限，未删除")
+                return@launch
+            }
+            requestDelete(ids, true)
+        }
     }
 
     private fun performDelete(ids: List<Long>, includeSource: Boolean) {
@@ -484,14 +647,14 @@ class MainActivity : AppCompatActivity() {
                 suffix = if (eligible == 0) {
                     "（这些书不是从目录导入，没有外部原文件）"
                 } else {
-                    val (ok, failed) = BookImporter(this@MainActivity, db).deleteSourceFiles(books)
+                    val (ok, failed) = importer.deleteSourceFiles(books)
                     if (failed > 0) "，外部原文件已删 $ok 个、失败 $failed 个" else "，外部原文件已删 $ok 个"
                 }
             }
 
             adapter.setSelectionMode(false)
             toast("已删除 ${ids.size} 本$suffix")
-            BookImporter(this@MainActivity, db).purgeOrphanCopies()
+            importer.purgeOrphanCopies()
 
             // 同步更新源目录的书籍数（不覆盖「上次扫描时间」）
             books.mapNotNull { it.sourceDirId }.distinct().forEach { dirId ->
@@ -527,6 +690,9 @@ class MainActivity : AppCompatActivity() {
 
         /** 进入文件夹时带上当前搜索词，返回/进入后保持搜索状态。 */
         const val EXTRA_SEARCH = "shelf_search"
+
+        /** 上次确认删除时是否勾选了「删除源文件」（记住选择，下次沿用）。 */
+        const val PREF_DELETE_SOURCE = "delete_source_file"
     }
 
     private fun dp(value: Int): Int =

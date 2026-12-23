@@ -43,7 +43,13 @@ data class BookEntity(
     /** 源目录内的相对路径，用于重新扫描时去重。 */
     val sourcePath: String? = null,
     /** 保留文件夹层级时的分组名（相对子目录，如「玄幻/完本」）。 */
-    val groupName: String? = null
+    val groupName: String? = null,
+    /** 上次导入 / 更新时源文件的大小，用于增量扫描；null = 旧版本导入，尚未建立指纹。 */
+    val sourceSize: Long? = null,
+    /** 上次导入 / 更新时源文件的修改时间（毫秒）；null = 尚未建立指纹。 */
+    val sourceLastModified: Long? = null,
+    /** 来源文档的 SAF URI：单文件导入按「同一个文件位置」判重（目录导入用 sourceDirId + sourcePath）。 */
+    val sourceUri: String? = null
 )
 
 /** 源目录：用户授权过的文件夹，可重新扫描以增量导入。 */
