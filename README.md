@@ -2,7 +2,7 @@
 
 一个本地优先的 Android TXT 小说阅读器，使用 Kotlin 编写。
 
-**当前版本：v0.2.0** · 最低 Android 7.0（API 24） · targetSdk 35
+**当前版本：v0.2.1** · 最低 Android 7.0（API 24） · targetSdk 35
 
 > 本项目是一个独立的第三方实现：参考早期「云虫爱看」的阅读体验，在 Kotlin 中重新实现。与「云虫爱看」原开发方无关，本仓库不包含官方 APK 或反编译产物。
 
@@ -37,11 +37,20 @@
 
 前往 [Releases](https://github.com/stjianshen/YunChong-Reader/releases/latest) 下载最新 APK 和 `SHA256SUMS.txt`：
 
-- `YunChong-Reader-0.2.0.apk`：Android 7.0 及以上可安装，包名为 `com.yunchong.reader`。
+- `YunChong-Reader-0.2.1.apk`：Android 7.0 及以上可安装，包名为 `com.yunchong.reader`。v0.2.1 与 v0.2.0 功能相同，仅为复核 VirusTotal 告警而重新构建（`versionCode 3`）。
 - 下载后可使用 `sha256sum -c SHA256SUMS.txt`（Linux/macOS）或 `Get-FileHash <apk> -Algorithm SHA256`（Windows PowerShell）核对校验值。
 - 在手机上允许浏览器或文件管理器「安装未知来源应用」，然后打开 **云虫阅读**。首次使用点右下角 **＋** 导入 TXT。
 
 > Release APK 使用开发签名，仅用于个人侧载体验，不适合应用商店分发。若手机上已有使用其他签名构建的 `com.yunchong.reader`，覆盖安装会失败；需先卸载旧版（会清除应用数据）。
+
+### 病毒扫描
+
+`YunChong-Reader-0.2.1.apk` 已于 2026-12-25 提交 [VirusTotal](https://www.virustotal.com/gui/file/66a76c2901f9cf9b343850f403c5d62ead30e118d467896d2f0e9d2c206a58a0) 多引擎扫描：
+
+- 页面显示 **2 / 66 家安全厂商报毒**：Google 报 `Detected`，Ikarus 报 `Trojan-SMS.AndroidOS.FakeInst`；其余 64 家未检出、1 家超时、7 家不支持该文件类型（共 74 个引擎条目）。两家命中的 `method` 都是 `blacklist`。
+- 本地核对：APK 清单只声明 `INTERNET`（用于用户主动触发的 AI 推断）与自签名权限，没有 `SEND_SMS` / `READ_SMS` / 电话状态 / 无障碍 / 设备管理员等权限；没有 native `.so` 库，DEX 中未发现短信、动态加载或命令执行调用，外部业务地址只有 `https://api.deepseek.com/chat/completions`。v0.2.0 与仅改版本号重新构建的 v0.2.1 均只有这 2 家命中，倾向静态引擎误报；但没有厂商复核结论，不能保证绝对安全，请核对 SHA-256 或从源码自行构建。
+
+![VirusTotal 扫描结果：2 / 66 家安全厂商报毒](assets/virustotal-0.2.1.png)
 
 ## 从源码构建
 
@@ -88,7 +97,7 @@ Windows 命令提示符 / PowerShell 中把 `./gradlew` 换成 `.\gradlew.bat`�
 ## 已知限制
 
 - **仅支持 TXT**。EPUB、MOBI、AZW、PDF、UMD 等格式尚未实现。
-- v0.2.0 主要在 Android 17 真机上验证；其他系统版本可能存在未发现的问题。
+- v0.2.1（与 v0.2.0 功能相同）主要在 Android 17 真机上验证；其他系统版本可能存在未发现的问题。
 - 夜间模式覆盖阅读页与详情页，部分底部弹层仍使用浅色配色。
 - AI 推断目录规则固定调用 DeepSeek 的 OpenAI 兼容接口，需要自备 API Key、联网，并可能产生费用。输入欠佳或网络失败时会保留原目录规则，不会自动应用推断结果。
 

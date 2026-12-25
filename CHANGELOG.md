@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-25 — v0.2.1
+
+- **重新构建以复核 VirusTotal 告警（功能同 v0.2.0）**：仅把 `versionCode` 2→3、`versionName` 0.2.0→0.2.1，重新执行测试、`:app:assembleRelease`、zipalign 与 apksigner；除 `AndroidManifest.xml` 和签名文件外，APK 内其余 908 个条目与 v0.2.0 完全一致（两个 DEX 相同）。
+  - 原因：v0.2.0 的 APK（SHA-256 `787be0b6d7edbe3be673c1bc1ef1a78371a01cc74e3c142d0a5cf54442854d94`）在 VirusTotal 被 2 家报毒：Google `Detected`、Ikarus `Trojan-SMS.AndroidOS.FakeInst`（两者 method 均为 `blacklist`；统计 2 malicious、65 undetected、7 type-unsupported）。需要重新构建并扫描，确认告警是否与具体构建哈希相关。
+  - 结果：v0.2.1 APK（14,470,595 字节，SHA-256 `66a76c2901f9cf9b343850f403c5d62ead30e118d467896d2f0e9d2c206a58a0`）在 VirusTotal 仍是同样的 2 家命中（页面 2 / 66；统计 2 malicious、64 undetected、1 timeout、7 type-unsupported，共 74 个引擎条目），说明与哈希/版本号无关。本地核对：清单只声明 `INTERNET` 与自签名权限，无短信/电话/无障碍/设备管理员权限，无 native `.so`，DEX 无短信、动态加载、命令执行调用，唯一外部业务地址为 DeepSeek API，判断为疑似静态引擎误报；没有厂商复核结论，不能保证绝对安全。
+  - 影响：v0.2.1 与 v0.2.0 功能一致，仅版本号变化；`README.md` 的当前版本/下载文件名/已知限制更新为 v0.2.1，并新增「病毒扫描」小节和 `assets/virustotal-0.2.1.png` 报告截图。发布 v0.2.1 Release（tag `v0.2.1`，资产 `YunChong-Reader-0.2.1.apk` + `SHA256SUMS.txt`）。cangku.moe 稿件 230604 已从 v0.1.0 更新到 v0.2.1 并补充扫描结果，重新提交审核。
+  - 验证：使用仓库 Gradle Wrapper 8.9 重跑 `:core:test :app:testDebugUnitTest`（20 个 core 测试类 128 项 + 1 个 app 测试类 8 项，共 136 项，0 失败/错误/跳过）；`:app:assembleRelease` 成功（含 `lintVitalRelease`）；`zipalign -c -p 4` 通过；`apksigner verify` v2+v3 签名有效，证书 SHA-256 `5cefdf6a75c46f5145a033ef42675a3971a92e5f61bab040b95fb5a105b3716c` 与 v0.2.0 相同；`aapt2 dump badging` 为 versionCode 3 / versionName 0.2.1 / minSdk 24 / targetSdk 35。
+
 ## 2026-12-23 — v0.2.0
 
 - **长按选字：复制、直接搜索、全选、分享**：阅读页长按正文约 450ms，按系统词边界选中落点所在的词，显示选区高亮、两端手柄和触感反馈；按住不松手拖动可向两侧扩选，松手后拖手柄可按字扩选（支持跨行）。浮动工具条提供**复制**（写系统剪贴板并提示字数）、**搜索**（选区折叠空白后填入全文搜索并立即执行；选区比邻近窗口长时会放大窗口，上限 200 字）、**全选**和**分享**（系统分享面板）。点选区外、按返回键、翻页或打开底栏都会收起选区；选区存在时点翻页区只收选区、不会误翻页；配色随日 / 夜主题，工具条会自动避开屏幕边缘。
